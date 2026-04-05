@@ -85,7 +85,10 @@ export function getStructuredSchema() {
       type = 'boolean';
     } else if (typeof val === 'string') {
       // Basic check for date format YYYY-MM-DD or similar
-      if (/^\d{4}-\d{2}-\d{2}/.test(val) || !isNaN(Date.parse(val)) && val.length > 8) {
+      if (/^\d{4}-\d{2}-\d{2}/.test(val)) {
+        type = 'datetime';
+      } else if (!isNaN(Date.parse(val)) && val.length > 8 && /\d/.test(val)) {
+        // Only if it has digits and parses as date
         type = 'datetime';
       }
     }

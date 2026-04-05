@@ -23,6 +23,7 @@ Return ONLY the following JSON object. No markdown, no prose, no code fences.
       { "column": "<column name>", "aggregation": "<sum|avg|count|min|max>" }
     ],
     "interpretation": "<clear plain-English summary of the query's goal>",
+    "chart_hint": "<one of: compare, trend, part-of-whole, distribution, relationship, kpi>",
     "superlative": true,
     "winner_direction": "max"
   },

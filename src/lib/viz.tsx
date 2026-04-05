@@ -49,7 +49,9 @@ export function selectChart(intent: any, resultRows: any[], schema: any) {
       intent._winnerRow = winnerRow;
 
       // Choose chart type based on category count
-      if (categoryCount <= 8) {
+      if (categoryCount === 1) {
+        return build(CHART_TYPES.KPI, 'high', 'Superlative with only one category → KPI');
+      } else if (categoryCount <= 8) {
         return build(CHART_TYPES.PIE_HIGHLIGHT, 'high',
           `Superlative query — pie shows winner "${winnerValue}" in context`);
       } else {
@@ -90,13 +92,14 @@ export function selectChart(intent: any, resultRows: any[], schema: any) {
 
   // ── 2. Intent keyword signals (boost chart type) ─────────────
   const intentSignals = {
-    forceTime:    /trend|over time|monthly|weekly|daily|yearly|timeline|period|since|from \d{4}/.test(query),
-    forceCompare: /compare|vs\.?|versus|difference|gap|rank|top|bottom|best|worst/.test(query),
-    forcePart:    /share|percent|proportion|breakdown|split|composition|make up|distribution among/.test(query),
-    forceRelation:/correlation|relationship|impact|effect|affect|scatter|between/.test(query),
-    forceDistrib: /distribution|spread|range|histogram|how.*distributed|variance/.test(query),
-    forceSingle:  /total|overall|sum|average|how many|how much|what is the/.test(query) && msrCount === 1 && dimCount === 0,
+    forceTime:    (intent.chart_hint === 'trend') || /trend|over time|monthly|weekly|daily|yearly|timeline|period|since|from \d{4}|by month|by year|by day/.test(query),
+    forceCompare: (intent.chart_hint === 'compare') || /compare|vs\.?|versus|difference|gap|rank|top|bottom|best|worst|highest|lowest/.test(query),
+    forcePart:    (intent.chart_hint === 'part-of-whole') || /share|percent|proportion|breakdown|split|composition|make up|distribution among|ratio/.test(query),
+    forceRelation:(intent.chart_hint === 'relationship') || /correlation|relationship|impact|effect|affect|scatter|between/.test(query),
+    forceDistrib: (intent.chart_hint === 'distribution') || /distribution|spread|range|histogram|how.*distributed|variance/.test(query),
+    forceSingle:  (intent.chart_hint === 'kpi') || (/total|overall|sum|average|how many|how much|what is the/.test(query) && msrCount === 1 && dimCount === 0),
     forceTop:     /top \d+|bottom \d+|highest|lowest|most|least/.test(query),
+    forceRanking: /rank|order|sorted|top|bottom/.test(query),
   };
 
   // ── 3. Decision tree ─────────────────────────────────────────
@@ -109,30 +112,29 @@ export function selectChart(intent: any, resultRows: any[], schema: any) {
     return build(CHART_TYPES.KPI, 'high', 'Query asks for a single number');
   }
 
-  // RULE 1: % or ratio with ≤ 2 dims, intent asks for part-of-whole
-  if ((msr0IsRatio || intentSignals.forcePart) && dim0Cardinality <= 6 && msrCount === 1) {
-    return build(CHART_TYPES.PIE, 'high', 'Part-of-whole intent + low cardinality');
-  }
-  if ((msr0IsRatio || intentSignals.forcePart) && dim0Cardinality > 6) {
-    return build(CHART_TYPES.BAR_STACKED, 'medium', 'Part-of-whole but too many slices for pie');
+  // RULE 1: Part-of-whole intent or small cardinality categorical
+  if ((intentSignals.forcePart || msr0IsRatio) && dim0Cardinality >= 2 && dim0Cardinality <= 6 && msrCount === 1) {
+    return build(CHART_TYPES.DONUT, 'high', 'Part-of-whole intent + low cardinality → Donut');
   }
 
   // RULE 2: Datetime dimension → time series family
   if (dim0Type === 'datetime' || intentSignals.forceTime) {
     if (dimCount === 1 && msrCount === 1) {
-      if (intentSignals.forcePart || msrs[0]?.aggregation === 'sum') {
-        return build(CHART_TYPES.AREA, 'high', 'Time series + sum → area shows accumulation');
+      // If it's a "breakdown" or "share" over time, maybe area? 
+      // But usually line is better for trends unless it's a sum of parts.
+      if (intentSignals.forcePart) {
+        return build(CHART_TYPES.AREA, 'high', 'Trend of share → Area');
       }
-      return build(CHART_TYPES.LINE, 'high', 'Single measure over time → line');
+      return build(CHART_TYPES.LINE, 'high', 'Single measure over time → Line');
     }
     if (dimCount === 2) {
       if (intentSignals.forcePart) {
-        return build(CHART_TYPES.STACKED_AREA, 'high', 'Time + category + part-of-whole');
+        return build(CHART_TYPES.STACKED_AREA, 'high', 'Time + category + part-of-whole → Stacked Area');
       }
-      return build(CHART_TYPES.MULTI_LINE, 'high', 'Time + category grouping → multi-line');
+      return build(CHART_TYPES.MULTI_LINE, 'high', 'Time + category grouping → Multi-line');
     }
-    if (msrCount === 2) {
-      return build(CHART_TYPES.COMBO, 'medium', 'Two measures over time → combo chart');
+    if (msrCount >= 2) {
+      return build(CHART_TYPES.COMBO, 'medium', 'Multiple measures over time → Combo chart');
     }
   }
 
@@ -151,27 +153,43 @@ export function selectChart(intent: any, resultRows: any[], schema: any) {
 
   // RULE 5: Comparison intent → bar family (cardinality-aware)
   if (dimCount >= 1 && msrCount >= 1) {
-    if (msrCount >= 2) {
+    // Grouped bars for multiple measures
+    if (msrCount >= 2 && dimCount === 1) {
       return build(CHART_TYPES.BAR_GROUPED, 'high', `${msrCount} measures → grouped bars`);
     }
+
+    // Two dimensions
     if (dimCount === 2) {
       if (intentSignals.forcePart) {
         return build(CHART_TYPES.BAR_STACKED, 'high', 'Two dims + part intent → stacked bar');
       }
       return build(CHART_TYPES.BAR_GROUPED, 'high', 'Two grouping dimensions → grouped bar');
     }
-    if (dim0Cardinality <= 2 && msr0IsRatio) {
+
+    // Single dimension comparisons
+    if (dim0Cardinality === 2 && msr0IsRatio) {
       return build(CHART_TYPES.RADIAL, 'medium', 'Binary + ratio → radial gauge');
     }
-    if (dim0Cardinality <= 6 && !intentSignals.forceTop) {
-      return build(CHART_TYPES.PIE, 'medium', `Only ${dim0Cardinality} categories → pie is readable`);
+    if (dim0Cardinality === 2) {
+      return build(CHART_TYPES.PIE, 'medium', 'Binary comparison → Pie');
     }
-    if (dim0Cardinality <= 15) {
-      return build(CHART_TYPES.BAR, 'high', `${dim0Cardinality} categories → vertical bar`);
+    
+    if (dim0Cardinality <= 8) {
+      if (intentSignals.forcePart) return build(CHART_TYPES.DONUT, 'high', 'Small set + part intent → Donut');
+      return build(CHART_TYPES.BAR, 'high', 'Small set comparison → Vertical Bar');
     }
-    if (dim0Cardinality > 15) {
+
+    if (dim0Cardinality <= 20) {
+      // If labels are likely long (categorical), horizontal is better
+      if (dim0Type === 'categorical' || intentSignals.forceRanking) {
+        return build(CHART_TYPES.BAR_HORIZONTAL, 'high', 'Medium set or ranking → Horizontal Bar');
+      }
+      return build(CHART_TYPES.BAR, 'high', 'Medium set comparison → Vertical Bar');
+    }
+
+    if (dim0Cardinality > 20) {
       return build(CHART_TYPES.BAR_HORIZONTAL, 'high',
-        `${dim0Cardinality} categories (>15) → horizontal bar for readability`);
+        `${dim0Cardinality} categories → horizontal bar for readability`);
     }
   }
 
@@ -354,47 +372,45 @@ export const PieHighlight = ({ data, config }: { data: any[], config: any }) => 
   const winnerIndex = data.findIndex(d => d[nameKey] === winner);
   
   return (
-    <ResponsiveContainer width="100%" height="100%">
-      <PieChart>
-        <Pie
-          data={data}
-          dataKey={valueKey}
-          nameKey={nameKey}
-          cx="50%"
-          cy="50%"
-          innerRadius="60%"
-          outerRadius="85%"
-          paddingAngle={5}
-          stroke="none"
-        >
-          {data.map((entry, index) => {
-            const isWinner = entry[nameKey] === winner;
-            return (
-              <Cell 
-                key={`cell-${index}`} 
-                fill={isWinner ? colors[0] : '#e2e8f0'} 
-                opacity={isWinner ? 1 : 0.5}
-                stroke={isWinner ? colors[0] : 'none'}
-                strokeWidth={2}
-              />
-            );
-          })}
-        </Pie>
-        <Tooltip 
-          formatter={(v: any) => formatValue(v, format)}
-          contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }}
-        />
-        <Legend 
-          verticalAlign="bottom" 
-          height={36} 
-          formatter={(value) => (
-            <span className={value === winner ? "font-bold text-slate-900" : "text-slate-400"}>
-              {value} {value === winner ? '(Winner)' : ''}
-            </span>
-          )}
-        />
-      </PieChart>
-    </ResponsiveContainer>
+    <PieChart>
+      <Pie
+        data={data}
+        dataKey={valueKey}
+        nameKey={nameKey}
+        cx="50%"
+        cy="50%"
+        innerRadius="60%"
+        outerRadius="85%"
+        paddingAngle={5}
+        stroke="none"
+      >
+        {data.map((entry, index) => {
+          const isWinner = entry[nameKey] === winner;
+          return (
+            <Cell 
+              key={`cell-${index}`} 
+              fill={isWinner ? colors[0] : '#e2e8f0'} 
+              opacity={isWinner ? 1 : 0.5}
+              stroke={isWinner ? colors[0] : 'none'}
+              strokeWidth={2}
+            />
+          );
+        })}
+      </Pie>
+      <Tooltip 
+        formatter={(v: any) => formatValue(v, format)}
+        contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }}
+      />
+      <Legend 
+        verticalAlign="bottom" 
+        height={36} 
+        formatter={(value) => (
+          <span className={value === winner ? "font-bold text-slate-900" : "text-slate-400"}>
+            {value} {value === winner ? '(Winner)' : ''}
+          </span>
+        )}
+      />
+    </PieChart>
   );
 };
 
@@ -410,41 +426,39 @@ export const BarHighlight = ({ data, config }: { data: any[], config: any }) => 
   }).slice(0, 15); // Limit to top 15 for readability
 
   return (
-    <ResponsiveContainer width="100%" height="100%">
-      <BarChart data={sortedData} layout="vertical" margin={{ left: 40, right: 40 }}>
-        <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
-        <XAxis type="number" hide />
-        <YAxis 
-          type="category" 
-          dataKey={xKey} 
-          axisLine={false} 
-          tickLine={false} 
-          tick={{ fontSize: 11, fontWeight: 500 }}
-          width={100}
+    <BarChart data={sortedData} layout="vertical" margin={{ left: 40, right: 40 }}>
+      <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
+      <XAxis type="number" hide />
+      <YAxis 
+        type="category" 
+        dataKey={xKey} 
+        axisLine={false} 
+        tickLine={false} 
+        tick={{ fontSize: 11, fontWeight: 500 }}
+        width={100}
+      />
+      <Tooltip 
+        cursor={{ fill: '#f8fafc' }}
+        formatter={(v: any) => [formatValue(v, format), yKey]}
+        contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }}
+      />
+      <Bar dataKey={yKey} radius={[0, 4, 4, 0]} barSize={32}>
+        {sortedData.map((entry, index) => {
+          const isWinner = entry[xKey] === winner;
+          return (
+            <Cell 
+              key={`cell-${index}`} 
+              fill={isWinner ? colors[0] : '#cbd5e1'} 
+            />
+          );
+        })}
+        <LabelList 
+          dataKey={yKey} 
+          position="right" 
+          formatter={(v: any) => formatValue(v, format)}
+          style={{ fontSize: 11, fontWeight: 600, fill: '#64748b' }}
         />
-        <Tooltip 
-          cursor={{ fill: '#f8fafc' }}
-          formatter={(v: any) => [formatValue(v, format), yKey]}
-          contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }}
-        />
-        <Bar dataKey={yKey} radius={[0, 4, 4, 0]} barSize={32}>
-          {sortedData.map((entry, index) => {
-            const isWinner = entry[xKey] === winner;
-            return (
-              <Cell 
-                key={`cell-${index}`} 
-                fill={isWinner ? colors[0] : '#cbd5e1'} 
-              />
-            );
-          })}
-          <LabelList 
-            dataKey={yKey} 
-            position="right" 
-            formatter={(v: any) => formatValue(v, format)}
-            style={{ fontSize: 11, fontWeight: 600, fill: '#64748b' }}
-          />
-        </Bar>
-      </BarChart>
-    </ResponsiveContainer>
+      </Bar>
+    </BarChart>
   );
 };

@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, 
-  XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
-  AreaChart, Area, ScatterChart, Scatter
+  XAxis, YAxis, ZAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
+  AreaChart, Area, ScatterChart, Scatter, ComposedChart
 } from 'recharts';
 import { 
   MessageSquare, Send, Database, BarChart3, 
@@ -51,7 +51,15 @@ Columns:
 const ChartRenderer = ({ type, data, config }: { type: string, data: any[], config: any }) => {
   if (!data || data.length === 0) return <div className="h-full flex items-center justify-center text-slate-400 font-serif italic">No data available</div>;
 
-  const format = detectFormat(config.yKey);
+  // Robust key detection: if the specified yKey is missing, find the first numeric column
+  const availableKeys = Object.keys(data[0]);
+  let yKey = config.yKey;
+  if (yKey && !availableKeys.includes(yKey)) {
+    const numericKey = availableKeys.find(k => typeof data[0][k] === 'number');
+    if (numericKey) yKey = numericKey;
+  }
+  
+  const format = config.format || detectFormat(yKey);
   const winner = config.winner;
   const winnerRow = config.winnerRow;
   const isSuperlative = type === CHART_TYPES.PIE_HIGHLIGHT || type === CHART_TYPES.BAR_HIGHLIGHT;
@@ -61,7 +69,7 @@ const ChartRenderer = ({ type, data, config }: { type: string, data: any[], conf
       <div className="h-full flex flex-col items-center justify-center p-6 text-center">
         <div className="text-sm font-bold text-slate-400 uppercase tracking-widest mb-2">{config.label}</div>
         <div className="text-6xl font-serif italic font-bold text-indigo-600">
-          {formatValue(config.value, config.format)}
+          {formatValue(config.value || data[0][yKey], config.format)}
         </div>
         <div className="mt-4 text-slate-500 text-sm">{config.title}</div>
       </div>
@@ -69,11 +77,14 @@ const ChartRenderer = ({ type, data, config }: { type: string, data: any[], conf
   }
 
   const renderChart = () => {
+    // Use the resolved yKey for all charts
+    const chartConfig = { ...config, yKey };
+    
     switch (type) {
       case CHART_TYPES.PIE_HIGHLIGHT:
-        return <PieHighlight data={data} config={config} />;
+        return <PieHighlight data={data} config={chartConfig} />;
       case CHART_TYPES.BAR_HIGHLIGHT:
-        return <BarHighlight data={data} config={config} />;
+        return <BarHighlight data={data} config={chartConfig} />;
       case CHART_TYPES.LINE:
         return (
           <LineChart data={data}>
@@ -81,13 +92,13 @@ const ChartRenderer = ({ type, data, config }: { type: string, data: any[], conf
             <XAxis dataKey={config.xKey} axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} />
             <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} tickFormatter={(v) => formatValue(v, format)} />
             <Tooltip 
-              formatter={(v: any) => [formatValue(v, format), config.yKey]}
+              formatter={(v: any) => [formatValue(v, format), yKey]}
               contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }} 
             />
             <Legend iconType="circle" />
             <Line 
               type="monotone" 
-              dataKey={config.yKey} 
+              dataKey={yKey} 
               stroke={config.colors[0]} 
               strokeWidth={config.strokeWidth} 
               dot={config.dot}
@@ -110,7 +121,7 @@ const ChartRenderer = ({ type, data, config }: { type: string, data: any[], conf
               <Line 
                 key={s}
                 type="monotone" 
-                dataKey={config.yKey} 
+                dataKey={yKey} 
                 data={data.filter(d => d[config.groupKey] === s)}
                 name={s}
                 stroke={config.colors[i % config.colors.length]} 
@@ -139,16 +150,18 @@ const ChartRenderer = ({ type, data, config }: { type: string, data: any[], conf
             )}
             <Tooltip 
               cursor={{ fill: '#f8fafc' }} 
-              formatter={(v: any) => [formatValue(v, format), config.yKey]}
+              formatter={(v: any) => [formatValue(v, format), yKey]}
               contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }} 
             />
-            <Bar dataKey={config.yKey} radius={config.barRadius}>
+            <Bar dataKey={yKey} radius={config.barRadius}>
               {data.map((_, index) => (
                 <Cell key={`cell-${index}`} fill={config.colors[index % config.colors.length]} />
               ))}
             </Bar>
           </BarChart>
         );
+      case CHART_TYPES.BAR_HIGHLIGHT:
+        return <BarHighlight config={config} data={data} />;
       case CHART_TYPES.BAR_GROUPED:
         return (
           <BarChart data={data}>
@@ -159,6 +172,19 @@ const ChartRenderer = ({ type, data, config }: { type: string, data: any[], conf
             <Legend iconType="circle" />
             {config.measures.map((m: string, i: number) => (
               <Bar key={m} dataKey={m} fill={config.colors[i % config.colors.length]} radius={[4, 4, 0, 0]} />
+            ))}
+          </BarChart>
+        );
+      case CHART_TYPES.BAR_STACKED:
+        return (
+          <BarChart data={data}>
+            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+            <XAxis dataKey={config.xKey} axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} />
+            <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} tickFormatter={(v) => formatValue(v, format)} />
+            <Tooltip contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }} />
+            <Legend iconType="circle" />
+            {config.series.map((s: string, i: number) => (
+              <Bar key={s} dataKey={s} stackId="a" fill={config.colors[i % config.colors.length]} />
             ))}
           </BarChart>
         );
@@ -186,6 +212,8 @@ const ChartRenderer = ({ type, data, config }: { type: string, data: any[], conf
             <Legend verticalAlign="bottom" height={36} iconType="circle" />
           </PieChart>
         );
+      case CHART_TYPES.PIE_HIGHLIGHT:
+        return <PieHighlight config={config} data={data} />;
       case CHART_TYPES.AREA:
       case CHART_TYPES.STACKED_AREA:
         return (
@@ -212,12 +240,26 @@ const ChartRenderer = ({ type, data, config }: { type: string, data: any[], conf
             )}
           </AreaChart>
         );
+      case CHART_TYPES.COMBO:
+        return (
+          <ComposedChart data={data}>
+            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+            <XAxis dataKey={config.xKey} axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} />
+            <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} tickFormatter={(v) => formatValue(v, format)} />
+            <Tooltip contentStyle={{ borderRadius: '16px', border: 'none' }} />
+            <Legend iconType="circle" />
+            <Bar dataKey={config.barKey} fill={config.colors[0]} radius={[4, 4, 0, 0]} />
+            <Line type="monotone" dataKey={config.lineKey} stroke={config.colors[1]} strokeWidth={3} />
+          </ComposedChart>
+        );
       case CHART_TYPES.SCATTER:
+      case CHART_TYPES.BUBBLE:
         return (
           <ScatterChart>
             <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
             <XAxis type="number" dataKey={config.xKey} name={config.xKey} axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} tickFormatter={(v) => formatValue(v, format)} />
             <YAxis type="number" dataKey={config.yKey} name={config.yKey} axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} tickFormatter={(v) => formatValue(v, format)} />
+            {type === CHART_TYPES.BUBBLE && <ZAxis type="number" dataKey={config.zKey} range={[60, 400]} name={config.zKey} />}
             <Tooltip cursor={{ strokeDasharray: '3 3' }} />
             <Legend />
             <Scatter name={config.title} data={data}>
@@ -226,6 +268,16 @@ const ChartRenderer = ({ type, data, config }: { type: string, data: any[], conf
               ))}
             </Scatter>
           </ScatterChart>
+        );
+      case CHART_TYPES.HISTOGRAM:
+        return (
+          <BarChart data={config.bins}>
+            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+            <XAxis dataKey="range" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} />
+            <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} />
+            <Tooltip contentStyle={{ borderRadius: '16px', border: 'none' }} />
+            <Bar dataKey="count" fill={config.colors[0]} radius={[4, 4, 0, 0]} />
+          </BarChart>
         );
       case CHART_TYPES.RADIAL:
         return (
@@ -693,7 +745,7 @@ ${headers.map(h => `  ${h} TEXT`).join('\n')}
                         </div>
                       </div>
                     ))
-                  ) : (
+                  ) : activeDashboard.chart_type !== 'kpi' ? (
                     <div className="bg-white rounded-3xl p-8 border border-slate-100 shadow-xl shadow-slate-200/50">
                       <div className="flex items-center justify-between mb-8">
                         <div className="text-[11px] uppercase tracking-[0.2em] font-bold text-slate-400 flex items-center gap-2">
@@ -709,7 +761,7 @@ ${headers.map(h => `  ${h} TEXT`).join('\n')}
                         />
                       </div>
                     </div>
-                  )}
+                  ) : null}
                 </div>
 
                 {/* Table Section */}
